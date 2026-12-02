@@ -25,7 +25,7 @@ const VIEWS = {
     ],
 };
 
-const MAX_ROUNDS = 40;
+const MAX_ROUNDS = 120;      // a long chain of move-ups (a Rank 15 cycle makes 13 IDs) needs many small rounds
 const matrix = () => metered(box.createWeb3Contract(ApexContract, readRpc()), "ApexMatrix");
 
 /** One packed read of state keys ("pos:2:5", "member:7", "bal:7", "first:7", "settings") into `state` */
@@ -42,7 +42,7 @@ const load = async (state, keys) => {
         if (kind === "first") return [ "positionsOf", [ BigInt(a), 1n ] ];
         throw new Error(`Unknown preview key ${key}`);
     });
-    const answers = await multiRead(VIEWS, calls);
+    const answers = await withRetry(() => multiRead(VIEWS, calls));
     const found = [];
     answers.forEach((v, i) => {
         const [ kind, a, b ] = list[i].split(":");
@@ -70,16 +70,42 @@ const has = (state, key) => {
     return false;
 };
 
-/** Reads keys, then (same round) the owner of every board read and, in Rank 1, the two IDs below a full board */
+/**
+ * Reads keys, then in the same round: in Rank 1 the path _openSlotUnder takes down from every ID read (one level per
+ * request, both IDs below a full one), and the owner (member + balances) of every ID read on the way.
+ */
 const loadRound = async (state, keys) => {
-    const boards = await load(state, keys);
-    const more = boards.flatMap((p) => [
-        `member:${p.member}`, `bal:${p.member}`,
-        ...(p.rank === 1 && p.filled === 2 ? [ `pos:1:${p.left}`, `pos:1:${p.right}` ] : []),
-    ]);
-    const deeper = await load(state, more);
-    // A Rank 1 walk goes down one more level from the children just read
-    await load(state, deeper.flatMap((p) => [ `member:${p.member}`, `bal:${p.member}` ]));
+    await load(state, keys);
+    const touched = keys.filter((key) => key.startsWith("pos:")).map((key) => key.split(":").slice(1).map(Number));
+    let walk = touched.filter(([ rank ]) => rank === 1).map(([ , index ]) => index);
+    for (let depth = 0; depth < 48 && walk.length; depth++) {
+        const missingKids = [];
+        const next = [];
+        for (const index of walk) {
+            const p = state.positions.get(`1:${index}`);
+            if (!p || p.filled < 2) continue;
+            const left = state.positions.get(`1:${p.left}`);
+            const right = state.positions.get(`1:${p.right}`);
+            if (!left || !right) { missingKids.push(`pos:1:${p.left}`, `pos:1:${p.right}`); next.push(index); continue; }
+            const down = left.openDepth <= right.openDepth ? p.left : p.right;
+            touched.push([ 1, down ]);
+            next.push(down);
+        }
+        if (missingKids.length) await load(state, missingKids);
+        walk = next;
+    }
+    const owners = touched.map(([ rank, index ]) => state.positions.get(`${rank}:${index}`)?.member).filter((m) => m !== undefined);
+    await load(state, owners.flatMap((m) => [ `member:${m}`, `bal:${m}` ]));
+};
+
+/** Public RPCs refuse bursts; a refused read is tried again after a short wait */
+const withRetry = async (read, tries = 5) => {
+    for (let n = 1; ; n++) {
+        try { return await read(); } catch (error) {
+            if (n >= tries) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 600 * 2 ** (n - 1)));
+        }
+    }
 };
 
 /**
@@ -89,7 +115,7 @@ const loadRound = async (state, keys) => {
  * @param {object} action  { kind: "buy", memberId, rank, count } or { kind: "join", sponsorId, account }
  */
 export async function getPreview(wallet, action) {
-    const plan = toPlanView(await cachedRead("plan", () => matrix().methods.getPlanView().call(), { ttl: 60_000 }));
+    const plan = toPlanView(await withRetry(() => cachedRead("plan", () => matrix().methods.getPlanView().call(), { ttl: 60_000 })));
     const state = emptyState();
     for (const r of plan.ranks) {
         state.rules[r.rank] = { cost: r.cost, inflow: r.inflow, firstPayout: r.firstPayout, fee: r.fee, upgradeCost: r.upgradeCost, next: r.next, rebirths: r.rebirths };
@@ -99,7 +125,11 @@ export async function getPreview(wallet, action) {
 
     // First round: settings, queue, the boards the next ID of every rank lands on, and the people this is about
     const first = [ "settings", "queue" ];
-    for (const r of plan.ranks) if (r.rank > 1 && r.positions > 0) first.push(`pos:${r.rank}:${Math.floor((r.positions - 1) / 2)}`, `pos:${r.rank}:${Math.floor(r.positions / 2)}`);
+    // the boards the next few IDs of every rank land on (rank 2 and up fill in index order)
+    for (const r of plan.ranks) {
+        if (r.rank === 1 || r.positions === 0) continue;
+        for (let i = r.positions; i < r.positions + 6; i++) first.push(`pos:${r.rank}:${Math.floor((i - 1) / 2)}`);
+    }
     if (action.kind === "buy") first.push(`member:${action.memberId}`, `bal:${action.memberId}`, `first:${action.memberId}`);
     else first.push(`member:${action.sponsorId}`, `first:${action.sponsorId}`);
     await loadRound(state, first);
