@@ -36,7 +36,8 @@ const ethCall = async (to, data) => {
  *
  * @param {{ address: string, abi: object[] }} contract  as in src/generated/contracts
  * @param {Array<[ string, any[] ]>} calls               [ functionName, args ] for each call
- * @returns {Promise<object[]>}                         each decoded answer (fields by name), in the same order
+ * @returns {Promise<object[]>}                         each decoded answer in the same order: the value itself for a
+ *                                                      function with one output, else the list of outputs (fields by name)
  */
 export async function multiRead(contract, calls) {
     const iface = new Interface(contract.abi);
@@ -45,7 +46,10 @@ export async function multiRead(contract, calls) {
         const part = calls.slice(start, start + CHUNK);
         const data = multicall.encodeFunctionData("aggregate3", [ part.map(([ name, args ]) => [ contract.address, false, iface.encodeFunctionData(name, args) ]) ]);
         const [ results ] = multicall.decodeFunctionResult("aggregate3", await ethCall(MULTICALL3, data));
-        results.forEach(([ , returnData ], i) => out.push(iface.decodeFunctionResult(part[i][0], returnData)[0]));
+        results.forEach(([ , returnData ], i) => {
+            const decoded = iface.decodeFunctionResult(part[i][0], returnData);
+            out.push(decoded.length === 1 ? decoded[0] : decoded);
+        });
     }
     return out;
 }

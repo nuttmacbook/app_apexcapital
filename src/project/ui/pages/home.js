@@ -78,7 +78,10 @@ const joinScreen = (data) => /*html*/`
                 <span class="figure text-text">${data?.isConnected ? moneyText(data, data?.walletBalance) : t("Not connected")}</span>
             </div>
 
-            <div class="mt-5">${joinButton(data)}</div>
+            <div class="mt-5 flex flex-col gap-2">
+                ${data?.refValid && !data?.isMember ? button(t("See what happens"), "previewJoin()", { kind: "ghost" }) : ""}
+                ${joinButton(data)}
+            </div>
             <p class="mt-3 text-center text-[11px] leading-relaxed text-dim">${t("Two wallet prompts: allow exactly {amount}, then confirm.", { amount: moneyText(data, data?.entryCost) })}</p>
         </div>
     </div>
@@ -409,7 +412,10 @@ const upgradePanel = (data) => {
                             ${row(t("You pay now"), `<span data-buy-pay class="figure font-semibold">${moneyText(data, pay)}</span>`)}
                         </dl>
                         <p class="mt-3 text-[12px] leading-relaxed text-dim" data-buy-note>${t("The price per ID includes the next rank, any rebirth IDs of that step, and the company remainder.")}</p>
-                        <div class="mt-5">${button(t("Approve and move up"), "doBuyRank()")}</div>
+                        <div class="mt-5 flex flex-col gap-2">
+                            ${button(t("See what happens"), "previewBuy()", { kind: "ghost" })}
+                            ${button(t("Approve and move up"), "doBuyRank()")}
+                        </div>
                     ` : /*html*/`
                         <p class="text-sm text-soft">${t("Your first ID is still waiting to be placed. Once it is on a board you can move up from here.")}</p>
                     `}

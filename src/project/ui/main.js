@@ -9,7 +9,7 @@
 import "./main.css";
 import { t, lang, setLang } from "../lang";
 import { startApp, openWallet } from "../../engine/ui/app";
-import { getHomeData, getPlanData, getBoardData, getTeamData, getDividendData, getMoneyTrail, getHistoryData, register, processQueue, buyRank, buyPrice, transferWallet, dividend, parseRecipients, toUnits } from "../chain";
+import { getHomeData, getPlanData, getBoardData, getTeamData, getDividendData, getMoneyTrail, getHistoryData, getPreview, register, processQueue, buyRank, buyPrice, transferWallet, dividend, parseRecipients, toUnits } from "../chain";
 import { formNumber } from "../../engine/ui/helpers";
 import { header } from "./componants/header";
 import { mountAmbient, watchPageEntry } from "./componants/ambient";
@@ -17,6 +17,7 @@ import { isDev, isMasked, toggleIdView, memberParam, positionParam, parseMember,
 import { footer } from "./componants/footer";
 import { notify } from "./componants/toast";
 import { openTrail, closeTrail } from "./componants/trail";
+import { openPreview, closePreview } from "./componants/buyPreview";
 import { home, homeLoading, homeError } from "./pages/home";
 import { plan, planLoading, planError } from "./pages/plan";
 import { board, boardLoading, boardError } from "./pages/board";
@@ -142,6 +143,16 @@ window.doRegister = () => {
     app.runTx((wallet, options) => register(wallet, { ...options, sponsorId: String(id) }), { title: "Welcome aboard", desc: "You are a member now. Your first ID is on a Rank 1 board." });
 };
 
+/** "See what happens" before joining: where the new ID lands and what it sets off (nothing is sent) */
+window.previewJoin = () => {
+    const typed = document.querySelector("[data-sponsor-input]")?.value?.trim();
+    const id = typed ? memberFrom(typed) : Number(sponsorRef());
+    if (!id) return badSponsor();
+    openPreview(() => getPreview(homeData?.wallet, { kind: "join", sponsorId: Number(id), account: homeData?.wallet?.address ?? "" }),
+        { confirmLabel: t("Join now"), confirmOnclick: "doRegister()" });
+};
+window.closePreview = closePreview;
+
 /** Scrolls to the sign-up form and puts the cursor in the sponsor field */
 window.focusJoin = () => {
     if (!document.getElementById("join")) {
@@ -215,6 +226,7 @@ window.historyLookup = (value) => {
     window.location.hash = `#/history?addr=${text.toLowerCase()}`;
 };
 window.addEventListener("hashchange", closeTrail);
+window.addEventListener("hashchange", closePreview);
 
 window.myIdsPage = (page) => window.openBoard(hashParams().rank ?? 1, "", Math.max(0, page));
 
@@ -267,6 +279,14 @@ window.stepBuyCount = (delta) => {
     if (!input) return;
     input.value = String(Math.min(50, Math.max(1, Math.trunc(Number(input.value || 1)) + delta)));
     window.updateBuyPreview();
+};
+
+/** "See what happens" before buying: every ID it creates, where it lands and the move-ups it sets off */
+window.previewBuy = () => {
+    const { rank, count } = buyChoice();
+    if (!rank || !homeData?.myId) return;
+    openPreview(() => getPreview(homeData.wallet, { kind: "buy", memberId: homeData.myId, rank, count }),
+        { confirmLabel: t("Approve and move up"), confirmOnclick: "doBuyRank()" });
 };
 
 window.doBuyRank = () => {
