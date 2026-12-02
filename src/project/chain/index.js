@@ -13,3 +13,4 @@ export { processQueue } from "./intereacts/processQueue";
 export { buyRank, buyPrice } from "./intereacts/buyRank";
 export { transferWallet } from "./intereacts/transferWallet";
 export { dividend, parseRecipients, toUnits } from "./intereacts/dividend";
+export { getPreview } from "./preview";
