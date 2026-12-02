@@ -25,11 +25,16 @@ const VIEWS = {
     ],
 };
 
-const MAX_ROUNDS = 120;      // a long chain of move-ups (a Rank 15 cycle makes 13 IDs) needs many small rounds
+const MAX_ROUNDS = 120;
+// Read everything up front when it stays small: the whole Rank 1 tree, every member, and the boards the next
+// IDs of every rank land on. About 3 calls per member; above this many calls the preview reads in rounds instead.
+const BULK_LIMIT = 9000;
+const BULK_CHUNK = 800;         // getPosition / getMember / balancesOf are small: 800 per eth_call is ~300 kB
+const AHEAD = 64;               // IDs ahead per rank (the contract places at most stepsPerTx per transaction)      // a long chain of move-ups (a Rank 15 cycle makes 13 IDs) needs many small rounds
 const matrix = () => metered(box.createWeb3Contract(ApexContract, readRpc()), "ApexMatrix");
 
 /** One packed read of state keys ("pos:2:5", "member:7", "bal:7", "first:7", "settings") into `state` */
-const load = async (state, keys) => {
+const load = async (state, keys, options) => {
     const list = [ ...new Set(keys) ].filter((key) => !has(state, key));
     if (!list.length) return [];
     const calls = list.map((key) => {
@@ -42,12 +47,12 @@ const load = async (state, keys) => {
         if (kind === "first") return [ "positionsOf", [ BigInt(a), 1n ] ];
         throw new Error(`Unknown preview key ${key}`);
     });
-    const answers = await withRetry(() => multiRead(VIEWS, calls));
+    const answers = await withRetry(() => multiRead(VIEWS, calls, options));
     const found = [];
     answers.forEach((v, i) => {
         const [ kind, a, b ] = list[i].split(":");
         if (kind === "settings") state.settings = { stepsPerTx: Number(v.stepsPerTx), rebirthUnderSelf: Boolean(v.rebirthUnderSelf) };
-        else if (kind === "queue") state.queue = Number(v);
+        else if (kind === "queue") { state.queue = Number(v); state.queueLoaded = true; }
         else if (kind === "pos") {
             const p = { member: Number(v.member), filled: Number(v.filled), openDepth: Number(v.openDepth), from: Number(v.from), parent: Number(v.parent), left: Number(v.left), right: Number(v.right) };
             state.positions.set(`${a}:${b}`, p);
@@ -123,7 +128,21 @@ export async function getPreview(wallet, action) {
     }
     state.memberCount = plan.memberCount;
 
-    // First round: settings, queue, the boards the next ID of every rank lands on, and the people this is about
+    // Everything at once (a few big packed reads sent together) while the tree is small enough
+    const rank1 = plan.ranks.find((r) => r.rank === 1)?.positions ?? 0;
+    const bulk = [ "settings", "queue" ];
+    for (let i = 0; i < rank1; i++) bulk.push(`pos:1:${i}`);
+    for (const r of plan.ranks) {
+        if (r.rank === 1 || r.positions === 0) continue;
+        for (let i = r.positions; i < r.positions + AHEAD; i++) bulk.push(`pos:${r.rank}:${Math.floor((i - 1) / 2)}`);
+    }
+    for (let id = 1; id <= plan.memberCount; id++) bulk.push(`member:${id}`, `bal:${id}`, `first:${id}`);
+    if (bulk.length <= BULK_LIMIT) {
+        try { await load(state, bulk, { chunk: BULK_CHUNK, parallel: 3 }); } catch (error) { console.warn("Preview: the big read was refused, reading in rounds instead.", error); }
+    }
+
+    // Round mode (also fills anything the big read did not cover): settings, queue, the boards the next IDs land on,
+    // and the people this is about
     const first = [ "settings", "queue" ];
     // the boards the next few IDs of every rank land on (rank 2 and up fill in index order)
     for (const r of plan.ranks) {
@@ -133,7 +152,6 @@ export async function getPreview(wallet, action) {
     if (action.kind === "buy") first.push(`member:${action.memberId}`, `bal:${action.memberId}`, `first:${action.memberId}`);
     else first.push(`member:${action.sponsorId}`, `first:${action.sponsorId}`);
     await loadRound(state, first);
-    state.queueLoaded = true;
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
         try {

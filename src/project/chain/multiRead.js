@@ -32,24 +32,31 @@ const ethCall = async (to, data) => {
 };
 
 /**
- * Runs view calls of one contract, packed CHUNK at a time.
+ * Runs view calls of one contract, packed `chunk` at a time (default CHUNK), `parallel` packs in flight at once.
  *
  * @param {{ address: string, abi: object[] }} contract  as in src/generated/contracts
  * @param {Array<[ string, any[] ]>} calls               [ functionName, args ] for each call
+ * @param {{ chunk?: number, parallel?: number }} options  bigger packs for many small views (getPosition and the like)
  * @returns {Promise<object[]>}                         each decoded answer in the same order: the value itself for a
  *                                                      function with one output, else the list of outputs (fields by name)
  */
-export async function multiRead(contract, calls) {
+export async function multiRead(contract, calls, { chunk = CHUNK, parallel = 1 } = {}) {
     const iface = new Interface(contract.abi);
-    const out = [];
-    for (let start = 0; start < calls.length; start += CHUNK) {
-        const part = calls.slice(start, start + CHUNK);
+    const parts = [];
+    for (let start = 0; start < calls.length; start += chunk) parts.push(calls.slice(start, start + chunk));
+
+    const readPart = async (part) => {
         const data = multicall.encodeFunctionData("aggregate3", [ part.map(([ name, args ]) => [ contract.address, false, iface.encodeFunctionData(name, args) ]) ]);
         const [ results ] = multicall.decodeFunctionResult("aggregate3", await ethCall(MULTICALL3, data));
-        results.forEach(([ , returnData ], i) => {
+        return results.map(([ , returnData ], i) => {
             const decoded = iface.decodeFunctionResult(part[i][0], returnData);
-            out.push(decoded.length === 1 ? decoded[0] : decoded);
+            return decoded.length === 1 ? decoded[0] : decoded;
         });
-    }
-    return out;
+    };
+
+    const answers = new Array(parts.length);
+    let next = 0;
+    const worker = async () => { while (next < parts.length) { const i = next++; answers[i] = await readPart(parts[i]); } };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, parts.length)) }, worker));
+    return answers.flat();
 }
